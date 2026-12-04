@@ -75,3 +75,9 @@ All styles are in the single `<style>` block using CSS custom properties (`:root
 
 ## Brand
 This app is part of the ContentFlip portfolio. The brand name appears in the settings footer only. No other branding in the UI.
+
+## GitHub efficiency
+
+Follow [AGENTS.md](./AGENTS.md) before using GitHub. All existing project architecture rules remain binding.
+
+@AGENTS.md
