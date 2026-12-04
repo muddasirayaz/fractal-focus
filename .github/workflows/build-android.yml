@@ -3,9 +3,19 @@ name: Build Android APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The signing key comes only from repository secrets and never leaves the runner:
+    # this repository is public, so any artifact here can be downloaded by anyone.
+    env:
+      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
     steps:
       - name: Checkout repo
@@ -41,15 +51,23 @@ jobs:
           echo "Bubblewrap config:"
           cat "$HOME/.bubblewrap/config.json"
 
-      - name: Generate signing keystore
+      - name: Restore signing keystore from repository secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          keytool -genkeypair \
-            -alias fractalfocus \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -keystore fractalfocus.keystore \
-            -storepass fractalfocus123 \
-            -keypass fractalfocus123 \
-            -dname "CN=ContentFlip, OU=Apps, O=ContentFlip, L=Buffalo, ST=NY, C=US"
+          missing=""
+          [ -n "$KEYSTORE_BASE64" ] || missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -n "$KEY_ALIAS" ] || missing="$missing ANDROID_KEY_ALIAS"
+          [ -n "$BUBBLEWRAP_KEYSTORE_PASSWORD" ] || missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$BUBBLEWRAP_KEY_PASSWORD" ] || missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing. Add the app's existing upload key (Settings > Secrets and variables > Actions); a build signed with a new key cannot update the published app or match assetlinks.json."
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/fractalfocus.keystore"
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass:env BUBBLEWRAP_KEYSTORE_PASSWORD -alias "$KEY_ALIAS" > /dev/null
 
       - name: Initialize Bubblewrap (non-interactive)
         run: |
@@ -77,7 +95,7 @@ jobs:
             m.backgroundColor = '#08080d';
             m.startUrl = '/fractal-focus/index.html';
             m.orientation = 'portrait';
-            m.signingKey = { path: './fractalfocus.keystore', alias: 'fractalfocus' };
+            m.signingKey = { path: process.env.KEYSTORE_PATH, alias: process.env.KEY_ALIAS };
             m.appVersionCode = 1;
             m.appVersionName = '1.0.0';
             m.fullScopeUrl = 'https://muddasirayaz.github.io/fractal-focus/';
@@ -103,10 +121,10 @@ jobs:
 
       - name: Build signed APK and AAB
         run: |
-          echo -e "fractalfocus123\nfractalfocus123" | bubblewrap build \
+          bubblewrap build \
             --skipPwaValidation \
-            --signingKeyPath=./fractalfocus.keystore \
-            --signingKeyAlias=fractalfocus
+            --signingKeyPath="$KEYSTORE_PATH" \
+            --signingKeyAlias="$KEY_ALIAS"
 
       - name: Show signing fingerprint
         run: |
@@ -115,9 +133,9 @@ jobs:
           echo "  You need it for assetlinks.json"
           echo "========================================="
           keytool -list -v \
-            -keystore fractalfocus.keystore \
-            -alias fractalfocus \
-            -storepass fractalfocus123 | grep -i sha256 || true
+            -keystore "$KEYSTORE_PATH" \
+            -alias "$KEY_ALIAS" \
+            -storepass:env BUBBLEWRAP_KEYSTORE_PASSWORD | grep -i sha256 || true
 
       - name: Find all build outputs
         run: |
@@ -133,8 +151,6 @@ jobs:
             **/*.aab
           if-no-files-found: warn
 
-      - name: Upload keystore (SAVE FOREVER)
-        uses: actions/upload-artifact@v4
-        with:
-          name: KEYSTORE-NEVER-LOSE-THIS
-          path: fractalfocus.keystore
+      - name: Remove signing keystore from the runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fractalfocus.keystore"
